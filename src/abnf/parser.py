@@ -45,7 +45,8 @@ from abnf._parser_python import (
 # pyclasses whose Python signatures pyright cannot statically resolve.
 _backend: typing.Any
 
-#: Every name this module binds from the backend.  An extension older
+#: Every name `abnf` needs from the backend: all that this module binds,
+#: and the few that other code reaches for.  An extension older
 #: than the `abnf` importing it will be missing whichever were added
 #: since, and reaching for one of those raises `AttributeError` --
 #: which is not an `ImportError`, so the fallback below would not
@@ -69,6 +70,13 @@ _REQUIRED_BACKEND_ATTRS = (
     "set_definition_hook",
     "set_exclude_hook",
     "bootstrap",
+    # Not bound here.  `Rule.validator` (issue #307) walks the built
+    # combinators, and under Rust a rule reference is only reachable
+    # through these two.  Listing them makes an extension without them
+    # fall back to pure Python, where the walk needs nothing from Rust,
+    # so the validator never has to report a version mismatch itself.
+    "RuleRef",
+    "rule_ref",
 )
 
 
