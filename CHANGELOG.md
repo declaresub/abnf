@@ -1,5 +1,87 @@
 # Changelog
 
+## Unreleased
+
+* Rules can be made **atomic**: matched by a finite automaton, in time
+  proportional to the length of the match, with a node that holds the matched
+  text and no structure beneath it
+  (https://github.com/declaresub/abnf/issues/307).
+
+  ```python
+  @load_grammar_rulelist(list(rfc9110.Rule.imported_rules))
+  class Rule(_Rule):
+      grammar = rfc9110.Rule.grammar
+      atomic = ("token", "quoted-string", "opaque-tag", "uri-host", "port")
+  ```
+
+  `atomic` in a class body lists rule names, applied by the grammar loaders
+  once the grammar and its imports are in place; on a single rule it is a
+  bool (`rule.atomic = True`).  An atomic rule accepts what it did before and
+  reports every place it could end, so enclosing rules parse identically,
+  with the same result or the same `ParseError` offset.  Only the inside of
+  its own node changes, which is why this is opt-in and why the bundled
+  grammars are left as they are: an application builds a variant of the
+  grammar it uses and names the rules whose inner nodes it does not read.
+
+  With the variant above, ordinary header values parse two to five times
+  faster on the pure-Python backend and one and a half to two times faster on
+  the Rust backend.  A 2,000-character `ETag` goes from 40 ms to 0.13 ms on
+  Python and from 49 ms to 0.007 ms on Rust.  A long `token` inside an
+  enclosing rule improves ten- to fortyfold but is not linear, because the
+  enclosing rule still considers each place the token could end.
+
+  A rule that cannot be atomic raises `NotRegularError`, for the reasons
+  `Rule.validator` gives.  The automaton sits beside the rule's definition
+  and does not replace it, so validators and imports are unaffected.
+
+  Both backends support it.  The Rust engine runs the automaton natively,
+  which needs an `abnf-rust` of this release: `Atomic` and `set_atomic_hook`
+  join the names `abnf` requires of the extension, so with an older one it
+  falls back to the pure-Python backend with a `RuntimeWarning`, as it does
+  for any other missing name.
+
+* `Rule.imported_rules` is public.  It was `_imported_rules`, recorded for the
+  fuzz tooling; with `Rule.grammar` it is what a variant grammar needs in
+  order to load a bundled grammar again.
+
+* `Rule.validator()` returns a `Validator`, whose `is_valid(source)` answers
+  whether `parse_all(source)` would succeed without building a parse tree, in
+  time proportional to the length of `source`
+  (https://github.com/declaresub/abnf/issues/307).
+
+  `parse_all` is the wrong tool for validating untrusted input.  Every rule
+  reports every way it could match so that an enclosing rule can choose, and
+  on a long value that is quadratic for `token` and worse for `field-value`:
+  1,000 characters of `field-value` take about 9 seconds on the Rust backend
+  and 24 on the pure-Python one.  A validator takes about 40 microseconds for
+  the same string on the pure-Python backend and about 1 microsecond on the
+  Rust backend, which runs it natively.
+
+  ```python
+  field_value = rfc9110.Rule("field-value").validator()   # build once
+  field_value.is_valid(value)                             # use many times
+  ```
+
+  The validator is a finite automaton derived from the built rule, so there is
+  no second definition to keep in step with the grammar.  It is a snapshot:
+  later changes to the rule do not reach it.
+
+  A rule that cannot be translated raises the new `NotRegularError`, a
+  subclass of `GrammarError`, naming the reason: recursion, an exclusion,
+  first-match alternation, a prose value or hand-written parser, an undefined
+  rule, or more than `max_states` (default 10,000) states needed to build it.
+  Of the 1,130 rules in the bundled grammars, 907 have a validator at the
+  default limit; 212 are recursive and 11, all in RFC 9051, exceed the limit.
+
+  Both backends are supported and build identical automata.  Under the Rust
+  backend this needs an `abnf-rust` whose combinators expose their children,
+  which this release adds (`Alternation.parsers`, `Concatenation.parsers`,
+  `Repetition.repeat` and `.element`, `Option.alternation`, and `RuleRef`).
+  An older `abnf-rust` is detected by the existing backend gate, which warns
+  and falls back to pure Python, where validators work without it.  The
+  `[rust]` extra's floor will be raised in the following release, since it can
+  only name a version already on PyPI.
+
 ## 2.9.1
 
 * The `[rust]` extra's floor is raised to `abnf-rust>=2.9`.  `abnf` 2.9.0

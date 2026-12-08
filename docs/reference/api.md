@@ -3,7 +3,10 @@
 The public API is exported from the top-level `abnf` package:
 
 ```python
-from abnf import Rule, Node, LiteralNode, NodeVisitor, Parser, ParseError, GrammarError
+from abnf import (
+    Rule, Node, LiteralNode, NodeVisitor, Parser, Validator,
+    ParseError, GrammarError, NotRegularError,
+)
 ```
 
 The parser combinator primitives (`Alternation`, `Concatenation`, `Repetition`,
@@ -60,6 +63,16 @@ rather than editing one, and this never comes up
    :members:
 ```
 
+## Validator
+
+```{eval-rst}
+.. autoclass:: abnf.Validator
+   :members:
+```
+
+Returned by `Rule.validator`. See {doc}`../how-to/validate-input` for when to use
+one and which rules cannot have one.
+
 ## Parser
 
 ```{eval-rst}
@@ -89,6 +102,8 @@ mind that this checks only for the presence of `lparse`, not its signature.
 .. autoexception:: abnf.ParseError
 
 .. autoexception:: abnf.GrammarError
+
+.. autoexception:: abnf.NotRegularError
 
 .. autoexception:: abnf.GrammarWarning
 ```
