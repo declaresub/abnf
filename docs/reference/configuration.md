@@ -56,6 +56,67 @@ switch — see {doc}`../explanation/alternation-semantics`.
 
 See {doc}`../explanation/alternation-semantics` for why this is configurable.
 
+## `Rule.atomic`
+
+Makes a rule match as a single unit: a state machine does the matching, in time
+proportional to the length of the match, and the rule's node holds the matched
+text with no structure beneath it. What the rule accepts, and what every
+enclosing rule gets from it, is unchanged.
+
+As a class attribute it is a sequence of rule names, applied by
+`load_grammar_rules` and `load_grammar_rulelist` after the grammar and its
+imports are in place:
+
+```python
+@load_grammar_rulelist(list(rfc9110.Rule.imported_rules))
+class Rule(_Rule):
+    grammar = rfc9110.Rule.grammar
+    atomic = ("token", "quoted-string", "opaque-tag")
+```
+
+On a rule it is a `bool`:
+
+```python
+MyGrammar("token").atomic = True
+```
+
+Read on the class it gives the names declared; read on a rule, whether that
+rule is atomic.
+
+- A name that is not a rule of the class raises `GrammarError`. The RFC 5234
+  core rules are shared by all grammars and cannot be listed.
+- A rule that cannot be matched by a state machine raises `NotRegularError`,
+  for the reasons given under {doc}`../how-to/validate-input`. An exclusion on
+  the atomic rule itself is allowed and still applies.
+- Like `first_match_alternation`, it cannot be assigned on a class after the
+  class is created; that raises `AttributeError`.
+- The flag belongs to one rule in one grammar class. A rule imported into
+  another class is not atomic there.
+- Assigning the rule a new definition rebuilds its state machine. Redefining a
+  rule it refers to does not.
+- Both backends support it. The Rust engine runs the state machine natively,
+  including where the rule is referenced from another rule.
+- The class-body list is applied by the `load_grammar_rules` and
+  `load_grammar_rulelist` decorators only. A class filled with
+  `Rule.load_grammar`, `Rule.from_file` or `Rule.create` ignores it; set
+  `atomic = True` on each rule instead.
+- The state machine is built with the same default limit as
+  `Rule.validator()`, 10,000 states, and the limit cannot be raised. A rule
+  that needs more raises `NotRegularError`.
+
+See {doc}`../how-to/speed-up-parsing-with-atomic-rules` for how to choose the
+rules.
+
+## `Rule.imported_rules`
+
+A class attribute, read-only by convention: the import list the grammar loader
+applied to the class, as a tuple of `(name, rule)` pairs. Empty for a class
+built without one.
+
+Together with `Rule.grammar` it is everything needed to load a bundled grammar
+again into a class of your own, which is how a variant with atomic rules is
+built.
+
 ## `ParseCache.max_cache_size` (deprecated)
 
 Formerly bounded the parse cache. There is nothing left to bound: memoisation is

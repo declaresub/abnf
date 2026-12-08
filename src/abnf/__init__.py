@@ -12,6 +12,7 @@ from abnf.parser import (
     Parser,
     Rule,
 )
+from abnf.validator import NotRegularError, Validator
 
 __all__ = [
     "GrammarError",
@@ -19,9 +20,11 @@ __all__ = [
     "LiteralNode",
     "Node",
     "NodeVisitor",
+    "NotRegularError",
     "ParseError",
     "Parser",
     "Rule",
+    "Validator",
     "__version__",
 ]
 

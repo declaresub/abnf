@@ -12,6 +12,9 @@ from weakref import WeakSet
 
 from .typing import Protocol, runtime_checkable
 
+if typing.TYPE_CHECKING:
+    from abnf.validator import Validator
+
 Source = str
 Nodes = list["Node"]
 
@@ -649,6 +652,27 @@ class _FirstMatchAlternation:
         instance._set_first_match_alternation(value)
 
 
+class _Atomic:
+    """Backs :attr:`Rule.atomic` for both class-level and per-rule access.
+
+    Read on a class it reports the rule names the grammar declared atomic;
+    read on a rule, whether that rule is.  Written on a rule it switches the
+    rule over.  (Written in a *class body* it is replaced outright, which
+    ``Rule.__init_subclass__`` undoes, as it does for
+    ``first_match_alternation``.)
+    """
+
+    def __get__(
+        self, instance: Rule | None, owner: type[Rule] | None = None
+    ) -> bool | tuple[str, ...]:
+        if instance is None:
+            return owner._atomic_names if owner is not None else ()
+        return instance._atomic_parser is not None
+
+    def __set__(self, instance: Rule, value: bool) -> None:
+        instance._set_atomic(value)
+
+
 class _RuleMeta(type):
     """Metaclass for :class:`Rule`, guarding one attribute.
 
@@ -681,6 +705,17 @@ class _RuleMeta(type):
                 "parser went on using longest match."
             )
             raise AttributeError(msg)
+        if name == "atomic":
+            msg = (
+                "atomic cannot be assigned on a grammar class.  List the rule "
+                "names in the class body, before the grammar is loaded:\n\n"
+                "    class MyGrammar(Rule):\n"
+                '        atomic = ["token"]\n\n'
+                "or set it on one rule: MyGrammar('token').atomic = True.  "
+                "Assigning it here would replace the descriptor that implements "
+                "both, and would make no rule atomic."
+            )
+            raise AttributeError(msg)
         super().__setattr__(name, value)
 
 
@@ -696,14 +731,16 @@ class Rule(metaclass=_RuleMeta):
 
     _obj_map: typing.ClassVar[dict[tuple[type[Rule], str], Rule]] = {}
 
-    #: The import list the grammar loader applied, recorded so that a
-    #: module's *effective* grammar can be reconstructed as text.  Neither
-    #: half says on its own what a module parses: `grammar` is missing the
-    #: substitutions, and the loaded rules have the substitutions but no
-    #: text.  Empty for a class built any other way.  See
-    #: `abnf.grammars.misc._apply_imports` and
-    #: `tests/fuzz/effective_grammar.py`.
-    _imported_rules: typing.ClassVar[tuple[tuple[str, Rule], ...]] = ()
+    #: The import list the grammar loader applied to this class, as
+    #: ``(name, rule)`` pairs; empty for a class built without one.  Treat it
+    #: as read-only.
+    #:
+    #: Neither half says on its own what a module parses: `grammar` is missing
+    #: the substitutions, and the loaded rules have the substitutions but no
+    #: text.  With both, a grammar can be loaded again into another class --
+    #: which is how a variant with `atomic` rules is built -- or written out
+    #: as text (`tests/fuzz/effective_grammar.py`).
+    imported_rules: typing.ClassVar[tuple[tuple[str, Rule], ...]] = ()
 
     def __new__(cls, name: str, definition: Parser | None = None):
         """Overrides super().__new__ to implement a symbol table via object caching."""
@@ -751,6 +788,12 @@ class Rule(metaclass=_RuleMeta):
         hook = getattr(type(self), "_set_definition_hook", None)
         if hook is not None:
             hook(self, value)
+        if self._atomic_parser is not None:
+            # An atomic rule parses with an automaton built from its
+            # definition, so a new definition needs a new automaton.  Leaving
+            # the old one would go on parsing the old grammar; dropping it
+            # would quietly change the trees this rule produces.
+            self._set_atomic(True)
 
     #: Optional hook invoked on every ``rule.definition = ...`` write.
     #: The dispatch shim installs an implementation when the Rust
@@ -809,6 +852,18 @@ class Rule(metaclass=_RuleMeta):
 
     def __init_subclass__(cls, **kwargs: typing.Any) -> None:
         super().__init_subclass__(**kwargs)
+        names = cls.__dict__.get("atomic")
+        if names is not None:
+            if isinstance(names, str) or not all(isinstance(n, str) for n in names):
+                msg = (
+                    "atomic must be a list of rule names, such as "
+                    '["token", "quoted-string"].'
+                )
+                raise TypeError(msg)
+            cls._atomic_names = tuple(names)
+            # As below for first_match_alternation: remove the plain value
+            # so it does not shadow the descriptor on this class's rules.
+            type.__delattr__(cls, "atomic")
         raw = cls.__dict__.get("first_match_alternation")
         if raw is not None and not isinstance(raw, bool):
             msg = (
@@ -883,6 +938,84 @@ class Rule(metaclass=_RuleMeta):
     else:
         first_match_alternation = _FirstMatchAlternation()
 
+    #: Rule names declared atomic in the class body, applied by the grammar
+    #: loader once every rule and import is in place.
+    _atomic_names: typing.ClassVar[tuple[str, ...]] = ()
+
+    #: What an atomic rule parses with in place of its definition, or
+    #: ``None``.  Kept beside the definition and not in its place, so that
+    #: importing this rule elsewhere copies the grammar and not the switch,
+    #: and so that a validator can still walk through it.
+    _atomic_parser: Parser | None = None
+
+    def _set_atomic(self, value: bool) -> None:
+        if not isinstance(value, bool):
+            msg = f"atomic must be True or False, not {type(value).__name__}."
+            raise TypeError(msg)
+        parser: Parser | None = None
+        if value:
+            # Imported here for the reason given in `validator`.
+            from abnf.validator import _atomic_parser
+
+            # Built before anything is changed, so a rule that cannot be
+            # atomic is left exactly as it was.
+            parser = _atomic_parser(self)
+        self._atomic_parser = parser
+        hook = getattr(type(self), "_set_atomic_hook", None)
+        if hook is not None:
+            hook(self, parser)
+
+    #: Optional hook invoked whenever a rule is made atomic or ordinary
+    #: again.  The Rust engine resolves nested rule references itself and
+    #: never returns to ``Rule.lparse`` for them, so it needs its own copy
+    #: of the switch; the pure-Python backend leaves this unset.
+    _set_atomic_hook: typing.ClassVar[
+        typing.Callable[[Rule, Parser | None], None] | None
+    ] = None
+
+    if typing.TYPE_CHECKING:
+        # A list of names in a class body, a bool on a rule; see
+        # ``first_match_alternation`` above for why this is not a property.
+        atomic: bool | typing.Sequence[str]
+    else:
+        atomic = _Atomic()
+        """Whether this rule is matched as a single unit.
+
+        An atomic rule accepts exactly what it did before, and an enclosing
+        rule gets the same matches from it, but its node holds the matched
+        text and nothing else: one literal child in place of the subtree its
+        definition would have built.  In exchange the match takes time
+        proportional to its length, where a rule such as ``token = 1*tchar``
+        is otherwise quadratic.
+
+        Set it on one rule::
+
+            MyGrammar("token").atomic = True
+
+        or list rule names in the class body of a grammar loaded with
+        ``load_grammar_rules`` or ``load_grammar_rulelist``::
+
+            class MyGrammar(Rule):
+                grammar = ...
+                atomic = ["token", "quoted-string"]
+
+        Read on a rule it is a bool; read on the class, the names declared.
+
+        Choose the named rule that contains the repetition -- ``token``, not
+        ``tchar`` -- and only rules whose inner nodes you do not read.
+
+        The automaton is built from the rule as it stands when the flag is
+        set.  Assigning the rule a new definition rebuilds it; redefining a
+        rule it *refers to* does not, so set the flag once the grammar is
+        complete.  The flag belongs to this rule in this grammar class: a
+        rule imported into another class is not atomic there unless that
+        class says so.
+
+        :raises NotRegularError: if the rule cannot be matched by an
+            automaton, for the reasons `validator` gives.  An exclusion on
+            the rule itself is not one of them; it is applied as usual.
+        """
+
     def exclude_rule(self, rule: Rule) -> None:
         """
         Exclude values which match ``rule``.  For example, suppose we have the
@@ -915,11 +1048,14 @@ class Rule(metaclass=_RuleMeta):
             else:
                 return True
 
-        try:
-            g = self.definition.lparse(source, start)
-        except AttributeError as exc:
-            msg = f'Undefined rule "{self.name}"'
-            raise GrammarError(msg) from exc
+        parser = self._atomic_parser
+        if parser is None:
+            try:
+                parser = self.definition
+            except AttributeError as exc:
+                msg = f'Undefined rule "{self.name}"'
+                raise GrammarError(msg) from exc
+        g = parser.lparse(source, start)
 
         # Yield matches lazily so callers that only need the first
         # (longest) match don't pay to materialise the entire
@@ -1084,6 +1220,39 @@ class Rule(metaclass=_RuleMeta):
         if start < len(source):
             raise ParseError(self, start)
         return node
+
+    def validator(self, *, max_states: int = 10_000) -> Validator:
+        """
+        Returns a `Validator` for this rule: an object whose ``is_valid(source)``
+        answers whether `parse_all` would accept ``source``, without building a
+        parse tree and in time proportional to the length of ``source``::
+
+            token = rfc9110.Rule("token").validator()
+            token.is_valid("gzip")      # True
+            token.is_valid("gz ip")     # False
+
+        Each call builds a new validator from the rule as it stands, which
+        takes far longer than using one.  Keep the result rather than calling
+        this per input.  The validator does not follow later changes to the
+        rule.
+
+        :param max_states: how much work building may do before giving up,
+            counted in automaton states constructed along the way.  The default
+            admits nearly every rule that can be validated at all; the few
+            beyond it take a second or more to build.
+        :raises NotRegularError: if the rule cannot be validated this way --
+            it is recursive, has an exclusion, uses first-match alternation,
+            contains a prose value, is undefined, or needs more than
+            ``max_states``.  The message says which.  `parse_all` still works
+            for such a rule.
+        """
+
+        # Imported here because `abnf.validator` needs the backend's
+        # combinator classes, which `abnf.parser` binds only after importing
+        # this module.
+        from abnf.validator import Validator
+
+        return Validator(self, max_states=max_states)
 
     def __str__(self):
         return f"{self.__class__.__name__}('{self.name}')"
@@ -1773,10 +1942,7 @@ class NumValVisitor(NodeVisitor):
         # See https://github.com/declaresub/abnf/issues/261 .
         if value > 0x10FFFF:
             prefix = {2: "%b", 10: "%d", 16: "%x"}.get(base, "%")
-            msg = (
-                f"{prefix}{data} is not a Unicode code point: values run to "
-                "%x10FFFF."
-            )
+            msg = f"{prefix}{data} is not a Unicode code point: values run to %x10FFFF."
             raise GrammarError(msg)
         return chr(value)
 
