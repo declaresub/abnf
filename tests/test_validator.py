@@ -6,7 +6,6 @@ answer should be rather than stating it.
 """
 
 import itertools
-import random
 
 import pytest
 
@@ -21,6 +20,8 @@ from abnf import (
 )
 from abnf.grammars import rfc9110
 from abnf.parser import Literal, Option
+
+from .random_grammars import random_grammars
 
 
 def _grammar(*rules: str, **attrs: object) -> type[Rule]:
@@ -126,7 +127,9 @@ def test_transition_cache_ignores_characters_it_was_not_built_for():
     admitting all of Unicode would otherwise let one request fill memory."""
     validator = _grammar("r = *%x00-10FFFF")("r").validator()
     assert validator.is_valid("".join(map(chr, range(0x80, 0x2000))))
-    cached = {ch for table in validator._tables for ch in table}
+    if _parser._BACKEND == "rust":
+        return  # the engine's tables are fixed when built; nothing grows
+    cached = {ch for table in validator._automaton.tables for ch in table}
     assert cached
     assert max(cached) < "Ā"
 
@@ -152,49 +155,11 @@ def test_random_grammars_agree_with_the_parser():
     """Small grammars built at random from every construct the validator
     translates, each checked against the parser on every short string."""
 
-    rng = random.Random(307)
-
-    def element(depth: int, known: list[str]) -> str:
-        choices = ["lit", "lit", "range", "sensitive"]
-        if known:
-            choices += ["ref", "ref"]
-        if depth < 2:
-            choices += ["group", "option", "repeat", "repeat"]
-        kind = rng.choice(choices)
-        if kind == "lit":
-            return '"' + "".join(rng.choices("ab", k=rng.randint(0, 2))) + '"'
-        if kind == "sensitive":
-            return '%s"' + "".join(rng.choices("abA", k=rng.randint(1, 2))) + '"'
-        if kind == "range":
-            return rng.choice(["%x61-62", "%x41-61", "%x62"])
-        if kind == "ref":
-            return rng.choice(known)
-        if kind == "group":
-            return "(" + alternation(depth + 1, known) + ")"
-        if kind == "option":
-            return "[" + alternation(depth + 1, known) + "]"
-        low, high = sorted((rng.randint(0, 2), rng.randint(0, 3)))
-        bounds = rng.choice([f"{low}*{high}", f"{low}*", "*", f"{low}"])
-        repeated = element(depth + 1, known)
-        # `2` directly before `3*"a"` would read as `23*"a"`.
-        return bounds + (f"({repeated})" if repeated[0] in "0123456789*" else repeated)
-
-    def alternation(depth: int, known: list[str]) -> str:
-        return " / ".join(
-            " ".join(element(depth, known) for _ in range(rng.randint(1, 3)))
-            for _ in range(rng.randint(1, 3))
-        )
-
     sources = _strings("abA", 5)
     checked = 0
-    for _ in range(150):
-        names: list[str] = []
-        rules = []
-        for index in range(rng.randint(1, 3)):
-            rules.append(f"r{index} = {alternation(0, names)}")
-            names.append(f"r{index}")
+    for rules in random_grammars(seed=307, count=150):
         g = _grammar(*rules)
-        rule = g(names[-1])
+        rule = g(rules[-1].split(" = ")[0])
         try:
             validator = rule.validator(max_states=3000)
         except NotRegularError:

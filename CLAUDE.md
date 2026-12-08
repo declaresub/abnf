@@ -63,6 +63,23 @@ The walk reads combinator children, so the Rust pyclasses expose them as getters
 a rule reference comes back as `abnf_rust.RuleRef`, and `rule_ref(rule)` gives the
 same key for a Python `Rule`.  Both names are in `_REQUIRED_BACKEND_ATTRS`.
 
+**Atomic rules** reuse the same automaton for parsing.  `rule.atomic = True`, or
+`atomic = (...)` in a class body (applied by the loaders in `misc.py`, after
+imports), stores an `_AtomicParser` in `Rule._atomic_parser`, *beside* the
+definition: `Rule.lparse` uses it in place of the definition and yields one
+`LiteralNode` per match, for every possible end, longest first.  Keeping the
+definition is what lets imports copy grammar and not the flag, and lets validators
+walk through an atomic rule.  `abnf` ships no atomic variants of bundled
+grammars: which rules to flatten is the application's choice.
+
+Under Rust the automaton is still built in Python (`_automaton`), then handed over
+as tables (`_native`): a `Validator` holds an `abnf_rust.Atomic` and calls its
+`accepts`; `_atomic_parser` returns one too (run by `automaton.rs` in
+the core crate), and `Rule._set_atomic_hook` installs it on the rule's `NamedRule`,
+because the engine resolves nested references itself and never returns to
+`Rule.lparse`.  Anything that sets `_atomic_parser` must call the hook too.
+`Atomic` and `set_atomic_hook` are in `_REQUIRED_BACKEND_ATTRS`.
+
 ### Grammar Modules (`src/abnf/grammars/`)
 
 Each module implements one RFC as a `Rule` subclass. The `@load_grammar_rules()` decorator in `misc.py` parses the embedded ABNF string at class definition time. Grammars can import rules from other RFC modules (e.g., `rfc7239` imports from `rfc7230`).
@@ -77,6 +94,9 @@ Exports: `Rule`, `Node`, `LiteralNode`, `NodeVisitor`, `Parser`, `Validator`, `P
 - `test_parser.py` — Core parser functionality
 - `test_validator.py` — `Rule.validator`; `tests/fuzz/test_validator_corpus.py` replays
   all three corpora through validators
+- `test_atomic.py` — atomic rules, compared against the same grammar without them;
+  `tests/fuzz/test_atomic_corpus.py` replays the corpora through half-atomic variants
+  of every bundled grammar.  `random_grammars.py` feeds both differential tests
 - `test_core_rules.py`, `test_misc.py` — Core rules and grammar utilities
 - `tests/rfc*.py` — One test file per grammar module
 - `tests/fuzz/` — Two independent corpora, both committed and replayed by CI:

@@ -189,7 +189,7 @@ def references(definition: str) -> set[str]:
 
 
 def _imports_of(rule_class: type[Rule]) -> tuple[tuple[str, Rule], ...]:
-    return rule_class._imported_rules  # noqa: SLF001
+    return rule_class.imported_rules
 
 
 _CLASSES: dict[str, type[Rule]] = {}

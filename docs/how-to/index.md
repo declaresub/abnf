@@ -6,6 +6,8 @@ specific goal.
 
 - {doc}`validate-input` — check that a string conforms to a grammar.
 - {doc}`extract-values-with-visitors` — pull data out of a parse tree.
+- {doc}`speed-up-parsing-with-atomic-rules` — parse the rules you read as text in
+  linear time.
 - {doc}`load-a-grammar-from-a-file` — parse with a grammar kept in a `.abnf` file.
 - {doc}`write-your-own-grammar-module` — define a grammar, including importing rules
   from another.
