@@ -12,6 +12,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod atomic;
 mod bootstrap;
 mod bridge;
 mod errors;
@@ -41,6 +42,7 @@ fn _ext(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<parsers::PyProse>()?;
     m.add_class::<parsers::PyRepeat>()?;
     m.add_class::<parsers::PyRuleRef>()?;
+    m.add_class::<atomic::PyAtomic>()?;
 
     // Parse tree
     m.add_class::<nodes::PyMatch>()?;
@@ -51,6 +53,7 @@ fn _ext(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bootstrap::bootstrap, m)?)?;
     m.add_function(wrap_pyfunction!(hooks::set_definition_hook, m)?)?;
     m.add_function(wrap_pyfunction!(hooks::set_exclude_hook, m)?)?;
+    m.add_function(wrap_pyfunction!(atomic::set_atomic_hook, m)?)?;
     m.add_function(wrap_pyfunction!(bridge::bridge_size, m)?)?;
     m.add_function(wrap_pyfunction!(parsers::rule_ref, m)?)?;
 

@@ -38,7 +38,8 @@ field_value.is_valid("bad\nvalue")          # False
 
 `is_valid(source)` is `True` exactly when `parse_all(source)` would succeed. It reads
 the input once and takes time proportional to its length, whatever the grammar: the
-same 1,000-character `field-value` takes about 40 microseconds, on either backend.
+same 1,000-character `field-value` takes about 40 microseconds on the pure-Python
+backend and about 1 microsecond on the Rust backend, which runs the check natively.
 
 Three things to know:
 
@@ -54,6 +55,7 @@ Three things to know:
 
 A typical arrangement for HTTP is to validate each header value as it arrives, reject
 the request if one fails, and parse only the headers the application goes on to read.
+To make that parsing faster as well, see {doc}`speed-up-parsing-with-atomic-rules`.
 
 ### Rules that have no validator
 

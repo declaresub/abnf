@@ -5,10 +5,12 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use smallvec::{smallvec, SmallVec};
 
+use crate::automaton::Automaton;
 use crate::error::ParseError;
 use crate::matcher::Match;
 use crate::node::{Node, NodeKind};
@@ -158,6 +160,22 @@ pub struct NamedRule {
     /// a rule reference paid a `format!` allocation per discarded
     /// `ParseError`.
     error_label: Arc<str>,
+    /// Automaton that stands in for the definition -- `Rule.atomic`
+    /// (issue #307).  It sits beside the definition and does not
+    /// replace it: a tree walker still finds the grammar through
+    /// `definition()`, and clearing this restores ordinary parsing.
+    atomic: RwLock<Option<Atomic>>,
+    /// Whether `atomic` holds anything.  Read on every `lparse`, so
+    /// the common case -- a rule that is not atomic -- costs a load
+    /// and not a lock.
+    is_atomic: AtomicBool,
+}
+
+/// An automaton and the description to report when it finds no match.
+#[derive(Debug, Clone)]
+struct Atomic {
+    automaton: Arc<Automaton>,
+    error_label: Arc<str>,
 }
 
 impl NamedRule {
@@ -169,7 +187,40 @@ impl NamedRule {
             definition: RwLock::new(None),
             exclude: RwLock::new(None),
             error_label,
+            atomic: RwLock::new(None),
+            is_atomic: AtomicBool::new(false),
         }
+    }
+
+    /// Set (or clear) the automaton this rule parses with in place of
+    /// its definition.  Mirrors `Rule.atomic` on the Python side.
+    pub fn set_atomic(&self, automaton: Option<Arc<Automaton>>) {
+        let value = automaton.map(|automaton| Atomic {
+            automaton,
+            error_label: format!("Atomic('{}')", self.name).into(),
+        });
+        let mut slot = self.atomic.write().unwrap_or_else(|e| e.into_inner());
+        // A reader that sees the flag a moment out of step with the
+        // slot is harmless: `true` over an empty slot falls through to
+        // the definition, and `false` over a full one uses the
+        // definition for one more parse.
+        self.is_atomic.store(value.is_some(), Ordering::Release);
+        *slot = value;
+    }
+
+    /// The automaton set by [`set_atomic`](Self::set_atomic), if any.
+    pub fn atomic(&self) -> Option<Arc<Automaton>> {
+        self.atomic_entry().map(|entry| entry.automaton)
+    }
+
+    fn atomic_entry(&self) -> Option<Atomic> {
+        if !self.is_atomic.load(Ordering::Acquire) {
+            return None;
+        }
+        self.atomic
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Set (or clear) the exclusion.  Mirrors `Rule.exclude_rule` on
@@ -277,10 +328,22 @@ impl NamedRule {
         // that branch of the grammar.  The pure-Python backend raises
         // `GrammarError`; panic with the phrase the PyO3 layer maps to
         // it, the same route `is_excluded` and the recursion guard use.
-        let Some(def) = self.definition() else {
-            panic!("Undefined rule \"{}\"", self.name);
+        //
+        // An atomic rule parses with its automaton and never consults
+        // the definition, so it is checked first.  Everything after --
+        // the exclusion, the wrapping node -- applies to its matches
+        // exactly as to the definition's.
+        let inner = if let Some(atomic) = self.atomic_entry() {
+            atomic
+                .automaton
+                .lparse(source, start)
+                .ok_or_else(|| ParseError::new(atomic.error_label.clone(), start))?
+        } else {
+            let Some(def) = self.definition() else {
+                panic!("Undefined rule \"{}\"", self.name);
+            };
+            def.lparse(source, start)?
         };
-        let inner = def.lparse(source, start)?;
 
         let excluded = self.exclude();
 

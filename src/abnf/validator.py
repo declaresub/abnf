@@ -44,7 +44,12 @@ from abnf.parser import (
     Concatenation,
     GrammarError,
     Literal,
+    LiteralNode,
+    Match,
+    Matches,
     Option,
+    ParseError,
+    Parser,
     Repeat,
     Repetition,
     Rule,
@@ -241,8 +246,12 @@ def _minimize(bounds: list[int], trans: list[list[int]], accept: list[bool]) -> 
     return _Dfa(bounds, merged, merged_accept)
 
 
-def _check(rule: Rule) -> None:
-    """Raise `NotRegularError` if anything `rule` reaches cannot be translated."""
+def _check(rule: Rule, *, own_exclusion_allowed: bool = False) -> None:
+    """Raise `NotRegularError` if anything `rule` reaches cannot be translated.
+
+    `own_exclusion_allowed` passes an exclusion on `rule` itself, for a
+    caller that applies it separately.  One on a rule it refers to is still
+    refused."""
 
     done: set[typing.Any] = set()
 
@@ -253,7 +262,7 @@ def _check(rule: Rule) -> None:
         if key in path:
             msg = f"rule {key.name!r} is recursive"
             raise NotRegularError(msg)
-        if key.exclude is not None:
+        if key.exclude is not None and (path or not own_exclusion_allowed):
             msg = f"rule {key.name!r} has an exclusion"
             raise NotRegularError(msg)
         # A Python `Rule` that was never defined has no attribute to read; a
@@ -428,6 +437,75 @@ class _Builder:
         return self.sequence(nfa, fragments)
 
 
+class _Automaton:
+    """A finished automaton and the per-character cache that makes running it
+    cheap.  Shared by `Validator`, which asks whether a whole string matches,
+    and by atomic rules, which ask where a match could end."""
+
+    __slots__ = ("accept", "bounds", "tables", "trans")
+
+    def __init__(self, dfa: _Dfa):
+        self.bounds = dfa.bounds
+        self.trans = dfa.trans
+        self.accept = dfa.accept
+        # Per state: character -> next state, filled in as characters are met.
+        self.tables: list[dict[str, int]] = [{} for _ in dfa.trans]
+
+    def step(self, state: int, ch: str) -> int:
+        following = self.trans[state][bisect.bisect_right(self.bounds, ord(ch)) - 1]
+        if ch < _CACHED_BELOW:
+            self.tables[state][ch] = following
+        return following
+
+    def accepts(self, source: str) -> bool:
+        tables = self.tables
+        state = 0
+        for ch in source:
+            following = tables[state].get(ch)
+            if following is None:
+                following = self.step(state, ch)
+            if following < 0:
+                return False
+            state = following
+        return self.accept[state]
+
+    def ends(self, source: str, start: int) -> list[int]:
+        """Every offset at which a match beginning at `start` can end, in
+        ascending order.  One pass, however many there are."""
+
+        tables, accept = self.tables, self.accept
+        state = 0
+        found = [start] if accept[0] else []
+        for index in range(start, len(source)):
+            ch = source[index]
+            following = tables[state].get(ch)
+            if following is None:
+                following = self.step(state, ch)
+            if following < 0:
+                break
+            state = following
+            if accept[state]:
+                found.append(index + 1)
+        return found
+
+
+def _automaton(
+    rule: Rule, max_states: int, *, own_exclusion_allowed: bool = False
+) -> _Automaton:
+    try:
+        _check(rule, own_exclusion_allowed=own_exclusion_allowed)
+        return _Automaton(_Builder(max_states).rule(rule))
+    except _TooLarge:
+        msg = (
+            f"rule {rule.name!r} needs more than {max_states} states; "
+            "pass a larger max_states to allow it"
+        )
+        raise NotRegularError(msg) from None
+    except RecursionError:
+        msg = f"rule {rule.name!r} is nested too deeply"
+        raise NotRegularError(msg) from None
+
+
 class Validator:
     """Checks strings against one rule, in time proportional to their length.
 
@@ -446,32 +524,10 @@ class Validator:
     :raises NotRegularError: if no validator can be built for ``rule``.
     """
 
-    __slots__ = ("_accept", "_bounds", "_tables", "_trans")
+    __slots__ = ("_automaton",)
 
     def __init__(self, rule: Rule, *, max_states: int = 10_000):
-        try:
-            _check(rule)
-            dfa = _Builder(max_states).rule(rule)
-        except _TooLarge:
-            msg = (
-                f"rule {rule.name!r} needs more than {max_states} states; "
-                "pass a larger max_states to allow it"
-            )
-            raise NotRegularError(msg) from None
-        except RecursionError:
-            msg = f"rule {rule.name!r} is nested too deeply"
-            raise NotRegularError(msg) from None
-        self._bounds = dfa.bounds
-        self._trans = dfa.trans
-        self._accept = dfa.accept
-        # Per state: character -> next state, filled in as characters are met.
-        self._tables: list[dict[str, int]] = [{} for _ in dfa.trans]
-
-    def _step(self, state: int, ch: str) -> int:
-        following = self._trans[state][bisect.bisect_right(self._bounds, ord(ch)) - 1]
-        if ch < _CACHED_BELOW:
-            self._tables[state][ch] = following
-        return following
+        self._automaton = _native(rule.name, _automaton(rule, max_states))
 
     def is_valid(self, source: str) -> bool:
         """Whether ``source``, in its entirety, matches the rule.
@@ -488,13 +544,57 @@ class Validator:
         decode wire data with latin-1 to validate it octet by octet.
         """
 
-        tables = self._tables
-        state = 0
-        for ch in source:
-            following = tables[state].get(ch)
-            if following is None:
-                following = self._step(state, ch)
-            if following < 0:
-                return False
-            state = following
-        return self._accept[state]
+        return self._automaton.accepts(source)
+
+
+class _AtomicParser:
+    """What an atomic rule parses with in place of its definition.
+
+    It reports every place the rule could end, longest first, exactly as the
+    definition would, so an enclosing rule that needs a shorter match than
+    the longest still finds it.  What it leaves out is the structure inside:
+    each match is one literal node holding the matched text.
+    """
+
+    __slots__ = ("_automaton", "_name")
+
+    def __init__(self, rule: Rule, max_states: int):
+        self._name = rule.name
+        self._automaton = _automaton(rule, max_states, own_exclusion_allowed=True)
+
+    def lparse(self, source: str, start: int) -> Matches:
+        ends = self._automaton.ends(source, start)
+        if not ends:
+            raise ParseError(self, start)
+        for end in reversed(ends):
+            yield Match([LiteralNode(source[start:end], start, end - start)], end)
+
+    def __str__(self) -> str:
+        return f"Atomic({self._name!r})"
+
+
+def _native(name: str, automaton: _Automaton) -> typing.Any:
+    """The automaton as the active backend runs it: under Rust, the engine's
+    own copy of the tables, which it checks and then runs natively; otherwise
+    `automaton` itself.  Either way the result has `accepts`."""
+
+    if _parser._BACKEND == "rust":
+        return _parser._backend.Atomic(
+            name, automaton.bounds, automaton.trans, automaton.accept
+        )
+    return automaton
+
+
+def _atomic_parser(rule: Rule, max_states: int = 10_000) -> Parser:
+    """The parser `Rule.atomic` installs.  The rule's own exclusion is not a
+    reason to refuse: `Rule.lparse` applies it to whatever this yields, just
+    as it does for the definition.
+
+    Under the Rust backend the automaton is built here all the same -- the
+    construction is shared -- and then handed to the engine, which runs it
+    natively and behaves as `_AtomicParser` does."""
+
+    if _parser._BACKEND == "rust":
+        automaton = _automaton(rule, max_states, own_exclusion_allowed=True)
+        return typing.cast("Parser", _native(rule.name, automaton))
+    return _AtomicParser(rule, max_states)

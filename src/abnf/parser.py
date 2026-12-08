@@ -77,6 +77,11 @@ _REQUIRED_BACKEND_ATTRS = (
     # so the validator never has to report a version mismatch itself.
     "RuleRef",
     "rule_ref",
+    # Atomic rules (issue #307): the automaton an atomic rule parses
+    # with, and the hook that installs it on the engine's own copy of
+    # the rule so nested references use it too.
+    "Atomic",
+    "set_atomic_hook",
 )
 
 
@@ -175,6 +180,7 @@ if _BACKEND == "rust":
     # `Rule.lparse` on every call, bottlenecking the Rust engine.
     Rule._set_definition_hook = staticmethod(_backend.set_definition_hook)
     Rule._set_exclude_hook = staticmethod(_backend.set_exclude_hook)
+    Rule._set_atomic_hook = staticmethod(_backend.set_atomic_hook)
     # Replace the pure-Python combinator trees registered into
     # ABNFGrammarRule._obj_map at _parser_python import time with
     # Rust-backed equivalents.  See abnf_rust.bootstrap.
