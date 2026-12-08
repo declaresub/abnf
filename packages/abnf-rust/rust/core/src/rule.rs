@@ -180,7 +180,8 @@ impl NamedRule {
         *self.exclude.write().unwrap_or_else(|e| e.into_inner()) = rule;
     }
 
-    fn exclude(&self) -> Option<Arc<NamedRule>> {
+    /// The rule set by [`set_exclude`](Self::set_exclude), if any.
+    pub fn exclude(&self) -> Option<Arc<NamedRule>> {
         self.exclude
             .read()
             .unwrap_or_else(|e| e.into_inner())

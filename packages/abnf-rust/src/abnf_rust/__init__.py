@@ -24,7 +24,9 @@ from abnf_rust._ext import (  # type: ignore[import-not-found]
     Prose,
     Repeat,
     Repetition,
+    RuleRef,
     bootstrap,
+    rule_ref,
     set_definition_hook,
     set_exclude_hook,
 )
@@ -52,8 +54,10 @@ __all__ = [
     "Prose",
     "Repeat",
     "Repetition",
+    "RuleRef",
     "__version__",
     "bootstrap",
+    "rule_ref",
     "set_definition_hook",
     "set_exclude_hook",
 ]

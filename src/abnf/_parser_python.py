@@ -12,6 +12,9 @@ from weakref import WeakSet
 
 from .typing import Protocol, runtime_checkable
 
+if typing.TYPE_CHECKING:
+    from abnf.validator import Validator
+
 Source = str
 Nodes = list["Node"]
 
@@ -1084,6 +1087,39 @@ class Rule(metaclass=_RuleMeta):
         if start < len(source):
             raise ParseError(self, start)
         return node
+
+    def validator(self, *, max_states: int = 10_000) -> Validator:
+        """
+        Returns a `Validator` for this rule: an object whose ``is_valid(source)``
+        answers whether `parse_all` would accept ``source``, without building a
+        parse tree and in time proportional to the length of ``source``::
+
+            token = rfc9110.Rule("token").validator()
+            token.is_valid("gzip")      # True
+            token.is_valid("gz ip")     # False
+
+        Each call builds a new validator from the rule as it stands, which
+        takes far longer than using one.  Keep the result rather than calling
+        this per input.  The validator does not follow later changes to the
+        rule.
+
+        :param max_states: how much work building may do before giving up,
+            counted in automaton states constructed along the way.  The default
+            admits nearly every rule that can be validated at all; the few
+            beyond it take a second or more to build.
+        :raises NotRegularError: if the rule cannot be validated this way --
+            it is recursive, has an exclusion, uses first-match alternation,
+            contains a prose value, is undefined, or needs more than
+            ``max_states``.  The message says which.  `parse_all` still works
+            for such a rule.
+        """
+
+        # Imported here because `abnf.validator` needs the backend's
+        # combinator classes, which `abnf.parser` binds only after importing
+        # this module.
+        from abnf.validator import Validator
+
+        return Validator(self, max_states=max_states)
 
     def __str__(self):
         return f"{self.__class__.__name__}('{self.name}')"
