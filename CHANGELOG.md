@@ -1,10 +1,44 @@
 # Changelog
 
-## Unreleased
+## 2.10.0
 
-* `ParseCache.objects` is annotated as a `ClassVar`.  It always was a class
-  attribute, shared by every instance; only the annotation changes, and nothing
-  behaves differently.  Newer releases of ruff report the unannotated form.
+* `Rule.validator()` returns a `Validator`, whose `is_valid(source)` answers
+  whether `parse_all(source)` would succeed without building a parse tree, in
+  time proportional to the length of `source`
+  (https://github.com/declaresub/abnf/issues/307).
+
+  `parse_all` is the wrong tool for validating untrusted input.  Every rule
+  reports every way it could match so that an enclosing rule can choose, and
+  on a long value that is quadratic for `token` and worse for `field-value`:
+  1,000 characters of `field-value` take about 9 seconds on the Rust backend
+  and 24 on the pure-Python one.  A validator takes about 40 microseconds for
+  the same string on the pure-Python backend and about 1 microsecond on the
+  Rust backend, which runs it natively.
+
+  ```python
+  field_value = rfc9110.Rule("field-value").validator()   # build once
+  field_value.is_valid(value)                             # use many times
+  ```
+
+  The validator is a finite automaton derived from the built rule, so there is
+  no second definition to keep in step with the grammar.  It is a snapshot:
+  later changes to the rule do not reach it.
+
+  A rule that cannot be translated raises the new `NotRegularError`, a
+  subclass of `GrammarError`, naming the reason: recursion, an exclusion,
+  first-match alternation, a prose value or hand-written parser, an undefined
+  rule, or more than `max_states` (default 10,000) states needed to build it.
+  Of the 1,130 rules in the bundled grammars, 907 have a validator at the
+  default limit; 212 are recursive and 11, all in RFC 9051, exceed the limit.
+
+  Both backends are supported and build identical automata.  Under the Rust
+  backend this needs an `abnf-rust` whose combinators expose their children,
+  which this release adds (`Alternation.parsers`, `Concatenation.parsers`,
+  `Repetition.repeat` and `.element`, `Option.alternation`, and `RuleRef`).
+  An older `abnf-rust` is detected by the existing backend gate, which warns
+  and falls back to pure Python, where validators work without it.  The
+  `[rust]` extra's floor will be raised in the following release, since it can
+  only name a version already on PyPI.
 
 * Rules can be made **atomic**: matched by a finite automaton, in time
   proportional to the length of the match, with a node that holds the matched
@@ -48,43 +82,9 @@
   fuzz tooling; with `Rule.grammar` it is what a variant grammar needs in
   order to load a bundled grammar again.
 
-* `Rule.validator()` returns a `Validator`, whose `is_valid(source)` answers
-  whether `parse_all(source)` would succeed without building a parse tree, in
-  time proportional to the length of `source`
-  (https://github.com/declaresub/abnf/issues/307).
-
-  `parse_all` is the wrong tool for validating untrusted input.  Every rule
-  reports every way it could match so that an enclosing rule can choose, and
-  on a long value that is quadratic for `token` and worse for `field-value`:
-  1,000 characters of `field-value` take about 9 seconds on the Rust backend
-  and 24 on the pure-Python one.  A validator takes about 40 microseconds for
-  the same string on the pure-Python backend and about 1 microsecond on the
-  Rust backend, which runs it natively.
-
-  ```python
-  field_value = rfc9110.Rule("field-value").validator()   # build once
-  field_value.is_valid(value)                             # use many times
-  ```
-
-  The validator is a finite automaton derived from the built rule, so there is
-  no second definition to keep in step with the grammar.  It is a snapshot:
-  later changes to the rule do not reach it.
-
-  A rule that cannot be translated raises the new `NotRegularError`, a
-  subclass of `GrammarError`, naming the reason: recursion, an exclusion,
-  first-match alternation, a prose value or hand-written parser, an undefined
-  rule, or more than `max_states` (default 10,000) states needed to build it.
-  Of the 1,130 rules in the bundled grammars, 907 have a validator at the
-  default limit; 212 are recursive and 11, all in RFC 9051, exceed the limit.
-
-  Both backends are supported and build identical automata.  Under the Rust
-  backend this needs an `abnf-rust` whose combinators expose their children,
-  which this release adds (`Alternation.parsers`, `Concatenation.parsers`,
-  `Repetition.repeat` and `.element`, `Option.alternation`, and `RuleRef`).
-  An older `abnf-rust` is detected by the existing backend gate, which warns
-  and falls back to pure Python, where validators work without it.  The
-  `[rust]` extra's floor will be raised in the following release, since it can
-  only name a version already on PyPI.
+* `ParseCache.objects` is annotated as a `ClassVar`.  It always was a class
+  attribute, shared by every instance; only the annotation changes, and nothing
+  behaves differently.  Newer releases of ruff report the unannotated form.
 
 ## 2.9.1
 
