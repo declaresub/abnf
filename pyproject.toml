@@ -85,6 +85,14 @@ rust = [
     # parsing it on pure Python and rejecting it on the extension
     # (issue #271).
     #
+    # NEXT CYCLE, raise this to 2.10: `abnf` 2.10.0 adds validators
+    # and atomic rules (issue #307), which need names that only the
+    # 2.10 extension has (`RuleRef`, `rule_ref`, `Atomic`,
+    # `set_atomic_hook`).  The gate below sees that, so 2.10.0 paired
+    # with an older extension warns and runs on pure Python: correct,
+    # but not the backend `abnf[rust]` asked for.  It cannot be named
+    # here -- 2.10 is what this release publishes.
+    #
     # The bound is necessary but not sufficient: it lags by a release
     # and is only advisory for lockfile installs.  `abnf.parser` also
     # gates the backend, but that gate tests for the *names* it binds,

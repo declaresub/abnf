@@ -122,6 +122,42 @@ Three things about how grammars are assembled matter here:
 - **The core rules cannot be listed.** `ALPHA`, `DIGIT` and the others are shared by
   every grammar. They match one character each, so there would be nothing to gain.
 
+## Variants of more than one grammar
+
+A variant speeds up only the rules you take from it. An application that parses
+`Cache-Control` with `abnf.grammars.rfc9111` gains nothing from the RFC 9110 variant
+above, because `rfc9111.Rule` is a separate class with its own copy of `token`. Each
+grammar module you parse with needs a variant of its own.
+
+RFC 9111 imports `token`, `quoted-string` and `field-name` from RFC 9110. An imported
+rule is a rule of the grammar that imports it, so list it in that variant's `atomic`,
+next to the grammar's own rules:
+
+```python
+# myapp/cache_grammar.py
+from abnf.grammars import rfc9111
+from abnf.grammars.misc import load_grammar_rulelist
+from abnf.parser import Rule as _Rule
+
+
+@load_grammar_rulelist(list(rfc9111.Rule.imported_rules))
+class Rule(_Rule):
+    """RFC 9111, with the rules this application reads as text made atomic."""
+
+    grammar = rfc9111.Rule.grammar
+    atomic = ("token", "quoted-string", "field-name")
+```
+
+The import list is the bundled one, unchanged. Do not swap in rules from your RFC 9110
+variant in the hope that `token` arrives already atomic: an import copies a rule's
+definition and not its flag, so the copy would be an ordinary rule until this class
+lists it. Replacing an entry of the import list is only for the case in the second
+point above, a rule *inside* an imported definition.
+
+Each variant builds its automata when its module is imported. That took about 0.14
+seconds for two dozen atomic rules of RFC 9110, so list the rules that gain something
+and not every rule that could be listed.
+
 ## Setting it on one rule
 
 For a grammar of your own, or to experiment. `MyGrammar` stands for your own `Rule`
