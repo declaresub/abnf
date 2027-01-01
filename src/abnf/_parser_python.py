@@ -202,7 +202,7 @@ class ParseCache(
     """
 
     max_cache_size: int | None = None
-    objects: WeakSet[ParseCache] = WeakSet()
+    objects: typing.ClassVar[WeakSet[ParseCache]] = WeakSet()
 
     def __new__(cls, max_size: int | None = None):
         obj = super().__new__(cls)
