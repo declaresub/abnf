@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* `ParseCache.objects` is annotated as a `ClassVar`.  It always was a class
+  attribute, shared by every instance; only the annotation changes, and nothing
+  behaves differently.  Newer releases of ruff report the unannotated form.
+
 * Rules can be made **atomic**: matched by a finite automaton, in time
   proportional to the length of the match, with a node that holds the matched
   text and no structure beneath it
