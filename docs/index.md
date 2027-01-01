@@ -51,6 +51,7 @@ tutorial/parse-your-first-header
 how-to/index
 how-to/validate-input
 how-to/extract-values-with-visitors
+how-to/speed-up-parsing-with-atomic-rules
 how-to/load-a-grammar-from-a-file
 how-to/write-your-own-grammar-module
 how-to/exclude-matches-from-a-rule

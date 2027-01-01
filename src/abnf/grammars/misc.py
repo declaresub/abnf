@@ -5,6 +5,7 @@ import warnings
 from abnf.parser import (
     ABNFGrammarNodeVisitor,
     ABNFGrammarRule,
+    GrammarError,
     GrammarWarning,
     Prose,
     Rule,
@@ -33,7 +34,7 @@ def _apply_imports(cls: type[Rule], imported_rules: list[tuple[str, Rule]]) -> N
     #: see tests/fuzz/gen_abnfgen_corpus.py.  The decorator would otherwise
     #: discard the list, and it cannot be recovered from the loaded rules,
     #: whose definitions carry no record of where they came from.
-    cls._imported_rules = tuple(imported_rules)
+    cls.imported_rules = tuple(imported_rules)
 
     for name, source in imported_rules:
         existing = cls._obj_map.get((cls, name.casefold()))
@@ -49,6 +50,27 @@ def _apply_imports(cls: type[Rule], imported_rules: list[tuple[str, Rule]]) -> N
             )
             warnings.warn(msg, GrammarWarning, stacklevel=3)
         cls(name, source.definition)
+
+
+def _apply_atomic(cls: type[Rule]) -> None:
+    """Make atomic the rules ``cls`` lists in its ``atomic`` attribute.
+
+    Run last, after the grammar text and the imports, because an automaton
+    is built from the rule as it stands and an import may yet replace it.
+    """
+
+    for name in cls._atomic_names:
+        # Looked up in this class's own table and not with ``cls.get``, which
+        # falls back to the core rules shared by every grammar: making one of
+        # those atomic from here would change it for all of them.
+        rule = cls._obj_map.get((cls, name.casefold()))
+        if rule is None:
+            msg = (
+                f'atomic lists "{name}", which is not a rule of '
+                f"{cls.__module__}.{cls.__qualname__}."
+            )
+            raise GrammarError(msg)
+        rule.atomic = True
 
 
 def load_grammar_rules(imported_rules: list[tuple[str, Rule]] | None = None):
@@ -69,6 +91,7 @@ def load_grammar_rules(imported_rules: list[tuple[str, Rule]] | None = None):
             cls.create(src)
         if imported_rules:
             _apply_imports(cls, imported_rules)
+        _apply_atomic(cls)
         return cls
 
     return rule_decorator
@@ -91,6 +114,7 @@ def load_grammar_rulelist(imported_rules: list[tuple[str, Rule]] | None = None):
 
         if imported_rules:
             _apply_imports(cls, imported_rules)
+        _apply_atomic(cls)
         return cls
 
     return rule_decorator

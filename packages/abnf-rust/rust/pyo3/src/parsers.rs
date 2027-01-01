@@ -12,8 +12,8 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyFloat, PyInt, PyString, PyTuple, PyType};
 
 use abnf_core::{
-    arc, Alternation, ArcParser, Concatenation, Literal, LiteralKind, OptionParser, Parser, Prose,
-    Repeat, Repetition,
+    arc, Alternation, ArcParser, Concatenation, Literal, LiteralKind, NamedRule, OptionParser,
+    Parser, Prose, Repeat, Repetition,
 };
 
 use crate::errors::parse_error_to_pyerr;
@@ -174,6 +174,16 @@ impl PyAlternation {
         lparse_iter(py, result, source)
     }
 
+    /// The alternatives, in declaration order.  Read-only: the list is
+    /// built fresh on each access, so mutating it changes nothing.
+    #[getter]
+    fn parsers(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+        let Parser::Alternation(a) = &*self.inner else {
+            return Err(PyTypeError::new_err("not an Alternation"));
+        };
+        wrap_children(py, &a.parsers)
+    }
+
     #[getter]
     fn first_match(&self) -> bool {
         if let Parser::Alternation(a) = &*self.inner {
@@ -229,6 +239,16 @@ impl PyConcatenation {
         lparse_iter(py, result, source)
     }
 
+    /// The concatenated elements, in order, as a tuple -- which is what
+    /// the pure-Python `Concatenation.parsers` is.
+    #[getter]
+    fn parsers(&self, py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        let Parser::Concatenation(c) = &*self.inner else {
+            return Err(PyTypeError::new_err("not a Concatenation"));
+        };
+        Ok(PyTuple::new(py, wrap_children(py, &c.parsers)?)?.unbind())
+    }
+
     fn __str__(&self) -> String {
         "Concatenation(...)".to_string()
     }
@@ -267,6 +287,25 @@ impl PyRepetition {
         lparse_iter(py, result, source)
     }
 
+    #[getter]
+    fn repeat(&self) -> PyResult<PyRepeat> {
+        let Parser::Repetition(r) = &*self.inner else {
+            return Err(PyTypeError::new_err("not a Repetition"));
+        };
+        Ok(PyRepeat {
+            min: r.repeat.min,
+            max: r.repeat.max,
+        })
+    }
+
+    #[getter]
+    fn element(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let Parser::Repetition(r) = &*self.inner else {
+            return Err(PyTypeError::new_err("not a Repetition"));
+        };
+        wrap_arc_parser(py, r.element.clone())
+    }
+
     fn __str__(&self) -> String {
         "Repetition(...)".to_string()
     }
@@ -303,6 +342,14 @@ impl PyOption {
             self.inner.lparse(cps.as_slice(), start)
         })?;
         lparse_iter(py, result, source)
+    }
+
+    #[getter]
+    fn alternation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let Parser::Option(o) = &*self.inner else {
+            return Err(PyTypeError::new_err("not an Option"));
+        };
+        wrap_arc_parser(py, o.alternation.clone())
     }
 
     fn __str__(&self) -> String {
@@ -446,6 +493,109 @@ impl PyProse {
 }
 
 // ----------------------------------------------------------------
+// RuleRef
+// ----------------------------------------------------------------
+
+/// A reference to a rule, as it appears inside a built combinator.
+///
+/// A Python `Rule` handed to a combinator is replaced by its engine-side
+/// `NamedRule` and the Python object is not retained, so the children
+/// getters above cannot hand the original back.  This is what they
+/// return in its place: enough to walk the tree -- the name, the
+/// current definition, the exclusion -- and an identity, so a walker
+/// can tell when it has come back to a rule it is already inside.
+///
+/// Two `RuleRef`s are equal exactly when they denote the same rule.
+/// The attributes are read live from the engine, so they reflect a
+/// later `rule.definition = ...` or `exclude_rule`.
+#[pyclass(name = "RuleRef", module = "abnf_rust._ext", frozen, from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PyRuleRef {
+    pub inner: Arc<NamedRule>,
+}
+
+#[pymethods]
+impl PyRuleRef {
+    #[getter]
+    fn name(&self) -> String {
+        self.inner.name.to_string()
+    }
+
+    /// The rule's definition, or `None` while it has none.
+    #[getter]
+    fn definition(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        self.inner
+            .definition()
+            .map(|def| wrap_arc_parser(py, def))
+            .transpose()
+    }
+
+    /// The rule excluded via `Rule.exclude_rule`, or `None`.
+    #[getter]
+    fn exclude(&self) -> Option<PyRuleRef> {
+        self.inner.exclude().map(|inner| PyRuleRef { inner })
+    }
+
+    fn lparse(
+        &self,
+        py: Python<'_>,
+        source: &Bound<'_, PyString>,
+        start: usize,
+    ) -> PyResult<Py<LparseIter>> {
+        let cps = CodePoints::new(source)?;
+        let result = crate::recursion::call_lparse(source.as_ptr() as usize, || {
+            self.inner.lparse(cps.as_slice(), start)
+        })?;
+        lparse_iter(py, result, source)
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<PyRuleRef>()
+            .is_ok_and(|o| Arc::ptr_eq(&self.inner, &o.get().inner))
+    }
+
+    fn __hash__(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
+
+    fn __repr__(&self) -> String {
+        format!("RuleRef({:?})", &*self.inner.name)
+    }
+}
+
+/// Whether `obj` is an `abnf` `Rule`.  `isinstance`, not attribute
+/// shape -- see the note in [`extract_parser`].
+fn is_rule(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    static RULE_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    let rule_type = RULE_TYPE.import(obj.py(), "abnf._parser_python", "Rule")?;
+    obj.is_instance(rule_type)
+}
+
+/// The [`PyRuleRef`] for a Python `Rule` -- the same object a children
+/// getter yields wherever that rule is referenced, so a tree walk can
+/// start from a rule and recognise it again further down.
+#[pyfunction]
+pub fn rule_ref(rule: &Bound<'_, PyAny>) -> PyResult<PyRuleRef> {
+    if !is_rule(rule)? {
+        return Err(PyTypeError::new_err(format!(
+            "expected a Rule, got {}",
+            rule.get_type().name()?,
+        )));
+    }
+    Ok(PyRuleRef {
+        inner: crate::bridge::get_or_create(rule)?,
+    })
+}
+
+fn wrap_children(py: Python<'_>, parsers: &[ArcParser]) -> PyResult<Vec<Py<PyAny>>> {
+    parsers
+        .iter()
+        .map(|p| wrap_arc_parser(py, p.clone()))
+        .collect()
+}
+
+// ----------------------------------------------------------------
 // Parser extraction
 // ----------------------------------------------------------------
 
@@ -488,11 +638,14 @@ pub fn extract_parser(obj: &Bound<'_, PyAny>) -> PyResult<ArcParser> {
     // freed one's address could be handed to a new `Rule`, which then
     // inherited its stale handle; defining that rule wrote into a
     // parser tree built from an unrelated object.
-    static RULE_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
-    let rule_type = RULE_TYPE.import(obj.py(), "abnf._parser_python", "Rule")?;
-    if obj.is_instance(rule_type)? {
+    if is_rule(obj)? {
         let handle = crate::bridge::get_or_create(obj)?;
         return Ok(arc(handle));
+    }
+    // A `RuleRef` came out of a children getter and already names its
+    // `NamedRule`; passing one back in must reach that same rule.
+    if let Ok(p) = obj.cast::<PyRuleRef>() {
+        return Ok(arc(p.get().inner.clone()));
     }
     // Any other object with an `lparse` method is wrapped as a
     // `PyCallbackParser`, which holds a reference to it -- so unlike a
@@ -541,18 +694,14 @@ pub fn wrap_arc_parser(py: Python<'_>, parser: ArcParser) -> PyResult<Py<PyAny>>
             .into_any()
         }
         Parser::Prose(_) => Py::new(py, PyProse { inner: parser.clone() })?.into_any(),
-        Parser::Rule(_) | Parser::External(_) => {
-            // Rule and External nodes are reachable here only as leaf
-            // children of a higher-level combinator that's being
-            // wrapped.  We expose them as opaque PyProse-shaped
-            // objects: their `lparse` still dispatches into Rust via
-            // the inner ArcParser.  The Python facade never wraps a
-            // bare Rule or External node — it always wraps the
-            // outermost combinator of a rule's definition.
-            //
-            // For now, fall back to PyProse-shaped wrapper: the
-            // engine will produce the right matches at parse time.
-            // Future work: add a thin opaque pyclass for these.
+        Parser::Rule(rule) => Py::new(py, PyRuleRef { inner: rule.clone() })?.into_any(),
+        Parser::External(_) => {
+            // A parser supplied from Python as a duck-typed object.
+            // The engine holds it behind a trait object, so there is
+            // nothing to hand back but an opaque wrapper: its
+            // `lparse` still dispatches into the engine via the inner
+            // ArcParser, and a tree walker sees a leaf it cannot look
+            // inside.
             Py::new(py, PyProse { inner: parser.clone() })?.into_any()
         }
     })

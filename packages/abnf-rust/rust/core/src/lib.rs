@@ -22,6 +22,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod alternation;
+mod automaton;
 mod cache;
 mod casefold;
 mod concatenation;
@@ -40,6 +41,7 @@ mod rule;
 mod visitor;
 
 pub use alternation::Alternation;
+pub use automaton::Automaton;
 pub use cache::{ParseCache, ParseScope, SourceScope};
 pub use concatenation::Concatenation;
 pub use core_rules::install_core_rules;

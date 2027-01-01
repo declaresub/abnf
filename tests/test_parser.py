@@ -2445,3 +2445,142 @@ def test_262_repetition_results_are_still_correct_and_cached():
     assert R('r').parse_all('ab').value == 'ab'
     with pytest.raises(ParseError):
         R('r').parse_all('abx')
+
+
+# ---------------------------------------------------------------------------
+# Issue #307: a built combinator can be walked on either backend.
+#
+# The Rust combinators used to expose no children, so anything that needed a
+# rule's structure -- here, deriving an automaton from it -- could only run on
+# the pure-Python backend.  They now carry the same read-only attributes the
+# Python classes have.  The one difference is a rule reference: the engine
+# does not keep the Python `Rule` it was given, so it comes back as a
+# `RuleRef`, which names the same rule and compares equal to it by identity.
+# ---------------------------------------------------------------------------
+
+_RUST = _parser._BACKEND == "rust"
+
+
+def test_307_combinator_children_are_readable():
+    alternation = Alternation(Literal("a"), Literal("b", case_sensitive=True))
+    assert [p.value for p in alternation.parsers] == ["a", "b"]
+    assert [p.case_sensitive for p in alternation.parsers] == [False, True]
+
+    concatenation = Concatenation(Literal("a"), Literal(("0", "9")))
+    assert isinstance(concatenation.parsers, tuple)
+    assert [p.value for p in concatenation.parsers] == ["a", ("0", "9")]
+
+    repetition = Repetition(Repeat(2, 5), Literal("a"))
+    assert (repetition.repeat.min, repetition.repeat.max) == (2, 5)
+    assert repetition.element.value == "a"
+    assert Repetition(Repeat(1), Literal("a")).repeat.max is None
+
+    option = Option(Alternation(Literal("a")))
+    assert [p.value for p in option.alternation.parsers] == ["a"]
+
+
+def test_307_children_keep_their_nesting():
+    tree = Concatenation(Option(Literal("a")), Repetition(Repeat(), Alternation(Literal("b"))))
+    option, repetition = tree.parsers
+    assert isinstance(option, Option)
+    assert isinstance(repetition, Repetition)
+    assert isinstance(repetition.element, Alternation)
+    assert option.alternation.value == "a"
+
+
+def _rule_references(parser, found=None):
+    """Every rule referenced anywhere under `parser`, without following them."""
+
+    found = [] if found is None else found
+    if isinstance(parser, (Alternation, Concatenation)):
+        for child in parser.parsers:
+            _rule_references(child, found)
+    elif isinstance(parser, Repetition):
+        _rule_references(parser.element, found)
+    elif isinstance(parser, Option):
+        _rule_references(parser.alternation, found)
+    elif not isinstance(parser, (Literal, Prose)):
+        found.append(parser)
+    return found
+
+
+def test_307_rule_references_are_reachable_on_either_backend():
+    class R(Rule):
+        pass
+
+    R.create('outer = inner "x" *inner')
+    R.create('inner = "y"')
+
+    references = _rule_references(R("outer").definition)
+    assert [ref.name for ref in references] == ["inner", "inner"]
+    assert references[0] == references[1]
+    assert hash(references[0]) == hash(references[1])
+    # The reference leads on to that rule's own definition.
+    assert not _rule_references(references[0].definition)
+    assert references[0].exclude is None
+
+
+@pytest.mark.skipif(not _RUST, reason="RuleRef only exists under the Rust backend.")
+def test_307_rule_ref_names_the_rule_it_came_from():
+    from abnf_rust import RuleRef, rule_ref  # type: ignore[import-not-found]
+
+    class R(Rule):
+        pass
+
+    R.create("outer = inner other")
+    R.create('inner = "y"')
+    R.create('other = "z"')
+
+    inner, other = _rule_references(R("outer").definition)
+    assert isinstance(inner, RuleRef)
+    assert inner == rule_ref(R("inner"))
+    assert inner != rule_ref(R("other"))
+    assert inner != other
+    assert inner != R("inner")  # a RuleRef is not the Rule; convert to compare
+    assert repr(inner) == 'RuleRef("inner")'
+
+    with pytest.raises(TypeError):
+        rule_ref(Literal("a"))
+
+
+@pytest.mark.skipif(not _RUST, reason="RuleRef only exists under the Rust backend.")
+def test_307_rule_ref_reads_the_live_rule():
+    from abnf_rust import rule_ref  # type: ignore[import-not-found]
+
+    class R(Rule):
+        pass
+
+    ref = rule_ref(R("late"))
+    assert ref.definition is None
+
+    R.create('late = "a"')
+    R.create('keyword = "a"')
+    assert ref.definition is not None
+    assert ref.exclude is None
+
+    R("late").exclude_rule(R("keyword"))
+    assert ref.exclude == rule_ref(R("keyword"))
+    R("late").exclude = None
+    assert ref.exclude is None
+
+
+@pytest.mark.skipif(not _RUST, reason="RuleRef only exists under the Rust backend.")
+def test_307_rule_ref_is_usable_as_a_parser():
+    from abnf_rust import rule_ref  # type: ignore[import-not-found]
+
+    class R(Rule):
+        pass
+
+    R.create('word = 1*"a"')
+    ref = rule_ref(R("word"))
+
+    assert next(ref.lparse("aaa", 0)).start == 3
+    # Passing one back into a combinator reaches the same rule, so a tree
+    # rebuilt from its own children parses as the original did.
+    R("twice").definition = Concatenation(ref, Literal("-"), ref)
+    assert R("twice").parse_all("aa-a").value == "aa-a"
+    assert [n.name for n in R("twice").parse_all("aa-a").children] == [
+        "word",
+        "literal",
+        "word",
+    ]
